@@ -1,0 +1,150 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+
+const char* SSID = "hotspot_name";          // 2.4 GHz network (use plain ' if Wi-Fi fails)
+const char* PASS = "wifi_password";
+const char* DB_URL = "firebase_url";
+
+const int TRIG = 5, ECHO = 18;
+
+// Measure with a ruler from the HC-SR04 face down to:
+// 1) EMPTY_DIST_CM: empty/bottom floor reading (~36-37 cm jar, or your actual steady empty reading)
+// 2) FULL_DIST_CM:  highest water line you want to treat as 100% (keep above blind zone)
+float EMPTY_DIST_CM = 36.5f;
+float FULL_DIST_CM  = 10.0f;
+
+// Guards against rim/wire bounces and dead echoes
+const float MIN_VALID_CM    = 4.0f;   // closer than this is usually a false bounce/blind zone
+const float MAX_VALID_CM    = 65.0f;
+const float EMPTY_SNAP_CM   = 2.0f;   // within 2 cm of EMPTY_DIST_CM -> snap to 0%
+const float MAX_JUMP_CM     = 8.0f;   // reject sudden single-loop drops unless sustained
+
+float lastStableDist = -1.0f;
+int spikeCount = 0;
+
+float readSingleCm() {
+  digitalWrite(TRIG, LOW);  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH); delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+
+  unsigned long us = pulseIn(ECHO, HIGH, 30000);
+  if (us == 0) return -1.0f;
+
+  float cm = (us * 0.0343f) / 2.0f;
+  if (cm < MIN_VALID_CM || cm > MAX_VALID_CM) return -1.0f;
+  return cm;
+}
+
+float readMedianCm() {
+  float buf[5];
+  int n = 0;
+  for (int i = 0; i < 5; i++) {
+    float d = readSingleCm();
+    if (d > 0) buf[n++] = d;
+    delay(30);
+  }
+  if (n == 0) return -1.0f;
+
+  for (int i = 0; i < n - 1; i++) {
+    for (int j = 0; j < n - i - 1; j++) {
+      if (buf[j] > buf[j + 1]) {
+        float t = buf[j];
+        buf[j] = buf[j + 1];
+        buf[j + 1] = t;
+      }
+    }
+  }
+  return buf[n / 2];
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+
+  WiFi.begin(SSID, PASS);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWiFi connected");
+}
+
+void loop() {
+  // Send 'e' in Serial Monitor with jar empty/shallow to set EMPTY_DIST_CM live
+  if (Serial.available()) {
+    char c = Serial.read();
+    if (c == 'e' || c == 'E') {
+      float d = readMedianCm();
+      if (d > FULL_DIST_CM + 5.0f) {
+        EMPTY_DIST_CM = d;
+        lastStableDist = d;
+        spikeCount = 0;
+        Serial.printf("EMPTY_DIST_CM set to %.1f cm\n", EMPTY_DIST_CM);
+      }
+    }
+  }
+
+  float rawDist = readMedianCm();
+  float dist = rawDist;
+  bool sensorOk = (rawDist > 0);
+
+  // Reject sudden big drops (e.g., 36 cm -> 16 cm bounce) unless confirmed 3 loops in a row
+  if (sensorOk && lastStableDist > 0) {
+    if (fabs(rawDist - lastStableDist) > MAX_JUMP_CM) {
+      spikeCount++;
+      if (spikeCount < 3) {
+        dist = lastStableDist;
+      } else {
+        lastStableDist = rawDist;
+        spikeCount = 0;
+      }
+    } else {
+      lastStableDist = rawDist;
+      spikeCount = 0;
+    }
+  } else if (sensorOk) {
+    lastStableDist = rawDist;
+  }
+
+  int pct = 0;
+  String status = "SENSOR ERROR";
+
+  if (sensorOk) {
+    float span = EMPTY_DIST_CM - FULL_DIST_CM;
+    if (span < 1.0f) span = 1.0f;
+
+    if (dist >= EMPTY_DIST_CM - EMPTY_SNAP_CM) {
+      pct = 0;
+    } else {
+      float ratio = (EMPTY_DIST_CM - dist) / span;
+      pct = (int)round(constrain(ratio, 0.0f, 1.0f) * 100.0f);
+    }
+
+    if (pct >= 85)      status = "CRITICAL";
+    else if (pct >= 70) status = "WARNING";
+    else                status = "NORMAL";
+  }
+
+  String json = "{\"level\":" + String(pct) +
+                ",\"status\":\"" + status +
+                "\",\"sensorOk\":" + String(sensorOk ? "true" : "false") +
+                ",\"distanceCm\":" + String(sensorOk ? dist : -1.0f, 1) +
+                ",\"updatedAt\":{\".sv\":\"timestamp\"}}";
+
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFiClientSecure client;
+    client.setInsecure(); // demo only
+    HTTPClient http;
+    http.setTimeout(5000);
+    if (http.begin(client, DB_URL)) {
+      http.addHeader("Content-Type", "application/json");
+      int code = http.PUT(json);
+      Serial.printf("raw=%.1f dist=%.1f empty=%.1f | %d%% %s | Firebase: %d\n",
+                    rawDist, dist, EMPTY_DIST_CM, pct, status.c_str(), code);
+      http.end();
+    }
+  }
+  delay(3000);
+}
