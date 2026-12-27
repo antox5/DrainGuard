@@ -1,5 +1,9 @@
 # DrainGuard
 **DrainGuard** is a real-time IoT drainage monitoring system designed to detect rising water levels early and help prevent urban waterlogging and overflow. It pairs an **ESP32 + HC-SR04** ultrasonic sensor node with **Firebase Realtime Database** and a live **Flutter** dashboard.
+<img width="1024" height="1024" alt="image" src="https://github.com/user-attachments/assets/7eda5057-a990-4a00-8121-c742cd4190f6" />
+<img width="960" height="693" alt="image" src="https://github.com/user-attachments/assets/7d931af3-0d7d-4e46-9cb2-42712b3b9f9f" />
+<img width="863" height="1152" alt="image" src="https://github.com/user-attachments/assets/ab5fb549-89de-4986-89cc-f2cb4ac33a65" />
+
 
 ## Features
 - **Live Water-Level Monitoring:** Continuous ultrasonic distance sensing with real-time percentage calculation (`0%–100%`) calibrated to container/drain dimensions (`EMPTY_DIST_CM` / `FULL_DIST_CM`).
